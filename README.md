@@ -2,6 +2,9 @@
 
 **Dr. Tatianna Gilliam** | Cloud & AI Architect | AZ-305 | AI-102 | AZ-104
 
+> **Public repo:** [github.com/Tmgilliam/aws-multi-tier-architecture](https://github.com/Tmgilliam/aws-multi-tier-architecture)  
+> **Monorepo copy:** [MTP-Projects/aws-multi-tier-architecture](https://github.com/Tmgilliam/MTP-Projects/tree/main/aws-multi-tier-architecture)
+
 First AWS portfolio project — production-grade three-tier architecture for enterprise ERP, with full Well-Architected Framework review and Azure ↔ AWS service mapping throughout.
 
 ---
