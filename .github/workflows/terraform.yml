@@ -132,10 +132,6 @@ jobs:
         environment: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', github.event.inputs.environment)) || fromJSON('["staging"]') }}
 
     environment: ${{ matrix.environment }}
-    
-    defaults:
-      run:
-        working-directory: infrastructure
 
     outputs:
       plan_exitcode: ${{ steps.plan.outputs.exitcode }}
@@ -173,6 +169,7 @@ jobs:
       - name: Terraform Init
         if: steps.check-aws.outputs.skip != 'true'
         id: init
+        working-directory: infrastructure
         run: |
           terraform init \
             -backend-config="key=${{ matrix.environment }}/terraform.tfstate"
@@ -180,6 +177,7 @@ jobs:
       - name: Terraform Plan
         if: steps.check-aws.outputs.skip != 'true'
         id: plan
+        working-directory: infrastructure
         run: |
           terraform plan \
             -var="environment=${{ matrix.environment }}" \
@@ -200,6 +198,7 @@ jobs:
       - name: Generate Plan Summary
         if: steps.check-aws.outputs.skip != 'true' && always()
         id: plan-summary
+        working-directory: infrastructure
         run: |
           if [ -f tfplan ]; then
             terraform show -no-color tfplan > plan.txt
