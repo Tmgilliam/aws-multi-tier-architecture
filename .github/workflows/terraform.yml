@@ -234,10 +234,6 @@ jobs:
     if: github.event_name == 'pull_request'
     continue-on-error: true
 
-    defaults:
-      run:
-        working-directory: infrastructure
-
     steps:
       - name: Check Infracost API Key
         id: check-key
@@ -270,6 +266,7 @@ jobs:
 
       - name: Generate Infracost diff
         if: steps.check-key.outputs.skip != 'true'
+        working-directory: infrastructure
         run: |
           infracost breakdown --path=. \
             --format=json \
@@ -286,6 +283,7 @@ jobs:
 
       - name: Post Infracost comment
         if: steps.check-key.outputs.skip != 'true'
+        working-directory: infrastructure
         run: |
           infracost comment github \
             --path=/tmp/infracost-diff.json \
