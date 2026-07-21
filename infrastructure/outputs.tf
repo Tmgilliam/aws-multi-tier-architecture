@@ -285,5 +285,86 @@ output "console_urls" {
     security_hub         = "https://${var.aws_region}.console.aws.amazon.com/securityhub/home?region=${var.aws_region}#/findings"
     config               = "https://${var.aws_region}.console.aws.amazon.com/config/home?region=${var.aws_region}#/dashboard"
     cost_explorer        = "https://console.aws.amazon.com/cost-management/home#/cost-explorer"
+    inspector            = "https://${var.aws_region}.console.aws.amazon.com/inspector/v2/home?region=${var.aws_region}#/findings"
+    access_analyzer      = "https://${var.aws_region}.console.aws.amazon.com/access-analyzer/home?region=${var.aws_region}#/findings"
+    macie                = "https://${var.aws_region}.console.aws.amazon.com/macie/home?region=${var.aws_region}#/findings"
+    audit_manager        = "https://${var.aws_region}.console.aws.amazon.com/auditmanager/home?region=${var.aws_region}#/assessments"
+  }
+}
+
+# -----------------------------------------------------------------------------
+# Security Framework Compliance Outputs
+# -----------------------------------------------------------------------------
+
+output "compliance_services" {
+  description = "Compliance and security services enabled"
+  value = {
+    vulnerability_scanning = {
+      inspector_enabled = true
+      patch_management  = true
+    }
+    access_governance = {
+      access_analyzer_enabled        = true
+      unused_access_analyzer_enabled = true
+      permission_boundary_policy     = aws_iam_policy.permission_boundary.arn
+    }
+    data_protection = {
+      macie_enabled     = true
+      kms_key_rotation  = true
+      ebs_default_encryption = true
+    }
+    audit_compliance = {
+      audit_manager_enabled  = var.environment == "prod"
+      conformance_packs      = ["CIS", "PCI-DSS", "Security-Best-Practices"]
+    }
+    security_monitoring = {
+      security_lake_enabled = var.enable_security_lake
+      detective_enabled     = var.enable_detective
+    }
+    automated_remediation = {
+      lambda_function = aws_lambda_function.auto_remediation.arn
+      triggers        = ["SecurityHub", "Config", "GuardDuty"]
+    }
+  }
+}
+
+output "vpc_endpoints" {
+  description = "VPC endpoints for private AWS API access"
+  value = {
+    s3             = aws_vpc_endpoint.s3.id
+    dynamodb       = aws_vpc_endpoint.dynamodb.id
+    ssm            = aws_vpc_endpoint.ssm.id
+    secretsmanager = aws_vpc_endpoint.secretsmanager.id
+    kms            = aws_vpc_endpoint.kms.id
+    logs           = aws_vpc_endpoint.logs.id
+    ec2            = aws_vpc_endpoint.ec2.id
+  }
+}
+
+output "framework_coverage" {
+  description = "Security framework coverage summary"
+  value = {
+    nist_csf = {
+      identify  = ["Asset Management", "Risk Assessment", "Governance"]
+      protect   = ["Access Control", "Data Security", "Network Security", "Protective Technology"]
+      detect    = ["Continuous Monitoring", "Detection Processes", "Anomaly Detection"]
+      respond   = ["Response Planning", "Analysis", "Mitigation", "Communications"]
+      recover   = ["Recovery Planning", "Improvements"]
+    }
+    cis_aws_foundations = {
+      iam_controls          = "Full (1.1-1.22)"
+      logging_controls      = "Full (2.1-2.9)"
+      monitoring_controls   = "Full (3.1-3.14)"
+      networking_controls   = "Full (4.1-4.5)"
+    }
+    pci_dss = {
+      requirements_covered = ["1", "2", "3", "4", "5", "6", "7", "8", "10", "11", "12"]
+    }
+    iso_27001 = {
+      annexes_covered = ["A.5", "A.6", "A.8", "A.9", "A.10", "A.12", "A.13", "A.16", "A.17", "A.18"]
+    }
+    soc2 = {
+      trust_criteria = ["CC1", "CC2", "CC3", "CC5", "CC6", "CC7", "CC8", "CC9"]
+    }
   }
 }
