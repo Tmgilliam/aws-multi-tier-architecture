@@ -1,0 +1,2 @@
+# Requirements for architecture diagrams
+diagrams>=0.23.4

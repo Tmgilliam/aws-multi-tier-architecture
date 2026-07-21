@@ -143,3 +143,79 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+# -----------------------------------------------------------------------------
+# Enterprise Security & Alerting Variables
+# -----------------------------------------------------------------------------
+
+variable "alert_email" {
+  description = "Email address for security and operational alerts"
+  type        = string
+  default     = ""
+}
+
+variable "enable_guardduty" {
+  description = "Enable Amazon GuardDuty threat detection"
+  type        = bool
+  default     = true
+}
+
+variable "enable_securityhub" {
+  description = "Enable AWS Security Hub"
+  type        = bool
+  default     = true
+}
+
+variable "enable_config" {
+  description = "Enable AWS Config for compliance monitoring"
+  type        = bool
+  default     = true
+}
+
+# -----------------------------------------------------------------------------
+# FinOps & Budget Variables
+# -----------------------------------------------------------------------------
+
+variable "monthly_budget_amount" {
+  description = "Monthly budget limit in USD for cost alerts"
+  type        = number
+  default     = 1000
+}
+
+variable "budget_alert_threshold" {
+  description = "Percentage threshold for budget alerts (e.g., 80 = 80%)"
+  type        = number
+  default     = 80
+}
+
+# -----------------------------------------------------------------------------
+# Chaos Engineering Variables
+# -----------------------------------------------------------------------------
+
+variable "enable_chaos_experiments" {
+  description = "Enable AWS FIS chaos engineering experiments"
+  type        = bool
+  default     = true
+}
+
+# -----------------------------------------------------------------------------
+# DR & Backup Variables
+# -----------------------------------------------------------------------------
+
+variable "backup_retention_days" {
+  description = "Number of days to retain backups"
+  type        = number
+  default     = 35
+}
+
+variable "enable_cross_region_backup" {
+  description = "Enable cross-region backup replication"
+  type        = bool
+  default     = true
+}
+
+variable "dr_region" {
+  description = "DR region for cross-region backups"
+  type        = string
+  default     = "us-west-2"
+}

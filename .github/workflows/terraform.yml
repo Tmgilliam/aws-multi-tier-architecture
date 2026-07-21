@@ -1,0 +1,500 @@
+name: Terraform CI/CD
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'infrastructure/**'
+      - '.github/workflows/terraform.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'infrastructure/**'
+      - '.github/workflows/terraform.yml'
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        default: 'staging'
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+      action:
+        description: 'Terraform action'
+        required: true
+        default: 'plan'
+        type: choice
+        options:
+          - plan
+          - apply
+          - destroy
+
+env:
+  TF_VERSION: '1.7.0'
+  AWS_REGION: 'us-east-1'
+  TF_VAR_project_name: 'erp-multi-tier'
+
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  # -----------------------------------------------------------------------------
+  # Terraform Format & Validate
+  # -----------------------------------------------------------------------------
+  validate:
+    name: Validate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infrastructure
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Terraform Format Check
+        id: fmt
+        run: terraform fmt -check -recursive
+        continue-on-error: true
+
+      - name: Terraform Init (validation only)
+        run: terraform init -backend=false
+
+      - name: Terraform Validate
+        id: validate
+        run: terraform validate -no-color
+
+      - name: Comment on PR (format issues)
+        if: steps.fmt.outcome == 'failure' && github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: '⚠️ **Terraform Format Check Failed**\n\nPlease run `terraform fmt -recursive` and commit the changes.'
+            })
+
+  # -----------------------------------------------------------------------------
+  # Security Scanning with tfsec
+  # -----------------------------------------------------------------------------
+  security:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    needs: validate
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run tfsec
+        uses: aquasecurity/tfsec-action@v1.0.3
+        with:
+          working_directory: infrastructure
+          soft_fail: true
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          additional_args: --format sarif --out tfsec-results.sarif
+
+      - name: Upload SARIF results
+        uses: github/codeql-action/upload-sarif@v3
+        if: always() && hashFiles('tfsec-results.sarif') != ''
+        with:
+          sarif_file: tfsec-results.sarif
+
+  # -----------------------------------------------------------------------------
+  # Terraform Plan (PR and main branch)
+  # Note: Requires AWS_ROLE_ARN secret for OIDC authentication
+  # -----------------------------------------------------------------------------
+  plan:
+    name: Plan (${{ matrix.environment }})
+    runs-on: ubuntu-latest
+    needs: [validate, security]
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    continue-on-error: true
+    
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', github.event.inputs.environment)) || fromJSON('["staging"]') }}
+
+    environment: ${{ matrix.environment }}
+
+    outputs:
+      plan_exitcode: ${{ steps.plan.outputs.exitcode }}
+
+    steps:
+      - name: Check AWS Credentials
+        id: check-aws
+        env:
+          AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
+        run: |
+          if [ -z "$AWS_ROLE_ARN" ]; then
+            echo "::notice::AWS_ROLE_ARN secret not configured. Terraform plan will be skipped."
+            echo "skip=true" >> $GITHUB_OUTPUT
+          else
+            echo "skip=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Checkout
+        if: steps.check-aws.outputs.skip != 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        if: steps.check-aws.outputs.skip != 'true'
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Configure AWS Credentials
+        if: steps.check-aws.outputs.skip != 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Init
+        if: steps.check-aws.outputs.skip != 'true'
+        id: init
+        working-directory: infrastructure
+        run: |
+          terraform init \
+            -backend-config="key=${{ matrix.environment }}/terraform.tfstate"
+
+      - name: Terraform Plan
+        if: steps.check-aws.outputs.skip != 'true'
+        id: plan
+        working-directory: infrastructure
+        run: |
+          terraform plan \
+            -var="environment=${{ matrix.environment }}" \
+            -var="alert_email=${{ secrets.ALERT_EMAIL }}" \
+            -out=tfplan \
+            -detailed-exitcode \
+            -no-color
+        continue-on-error: true
+
+      - name: Save Plan Artifact
+        if: steps.check-aws.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-${{ matrix.environment }}
+          path: infrastructure/tfplan
+          retention-days: 5
+
+      - name: Generate Plan Summary
+        if: steps.check-aws.outputs.skip != 'true' && always()
+        id: plan-summary
+        working-directory: infrastructure
+        run: |
+          if [ -f tfplan ]; then
+            terraform show -no-color tfplan > plan.txt
+            echo "## Terraform Plan - ${{ matrix.environment }}" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo '```hcl' >> $GITHUB_STEP_SUMMARY
+            cat plan.txt >> $GITHUB_STEP_SUMMARY
+            echo '```' >> $GITHUB_STEP_SUMMARY
+          fi
+
+      - name: Comment Plan on PR
+        if: steps.check-aws.outputs.skip != 'true' && github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        env:
+          PLAN: ${{ steps.plan.outputs.stdout }}
+        with:
+          script: |
+            const output = `### Terraform Plan - \`${{ matrix.environment }}\`
+
+            #### Init: \`${{ steps.init.outcome }}\`
+            #### Plan: \`${{ steps.plan.outcome }}\`
+
+            <details><summary>Show Plan</summary>
+
+            \`\`\`hcl
+            ${process.env.PLAN}
+            \`\`\`
+
+            </details>
+
+            *Pushed by: @${{ github.actor }}, Action: \`${{ github.event_name }}\`*`;
+
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: output
+            })
+
+      - name: Plan Status
+        if: steps.check-aws.outputs.skip != 'true' && steps.plan.outcome == 'failure'
+        run: exit 1
+
+      - name: Skip notice
+        if: steps.check-aws.outputs.skip == 'true'
+        run: |
+          echo "## Terraform Plan Skipped" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "AWS_ROLE_ARN secret is not configured." >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "To enable Terraform plan/apply:" >> $GITHUB_STEP_SUMMARY
+          echo "1. Create an IAM role with OIDC trust for GitHub Actions" >> $GITHUB_STEP_SUMMARY
+          echo "2. Add the role ARN as a repository secret named \`AWS_ROLE_ARN\`" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "See: https://docs.github.com/en/actions/deployment/security-hardening-your-deployments/configuring-openid-connect-in-amazon-web-services" >> $GITHUB_STEP_SUMMARY
+
+  # -----------------------------------------------------------------------------
+  # Cost Estimation with Infracost (Optional)
+  # Note: Requires INFRACOST_API_KEY secret to be configured
+  # Get a free API key at https://www.infracost.io/
+  # -----------------------------------------------------------------------------
+  cost:
+    name: Cost Estimation
+    runs-on: ubuntu-latest
+    needs: validate
+    if: github.event_name == 'pull_request'
+    continue-on-error: true
+
+    steps:
+      - name: Check Infracost API Key
+        id: check-key
+        env:
+          INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
+        run: |
+          if [ -z "$INFRACOST_API_KEY" ]; then
+            echo "::notice::INFRACOST_API_KEY not configured. Cost estimation will be skipped. Get a free key at https://www.infracost.io/"
+            echo "skip=true" >> $GITHUB_OUTPUT
+          else
+            echo "skip=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Checkout
+        if: steps.check-key.outputs.skip != 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Infracost
+        if: steps.check-key.outputs.skip != 'true'
+        uses: infracost/actions/setup@v3
+        with:
+          api-key: ${{ secrets.INFRACOST_API_KEY }}
+
+      - name: Checkout base branch
+        if: steps.check-key.outputs.skip != 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          path: base
+
+      - name: Generate Infracost diff
+        if: steps.check-key.outputs.skip != 'true'
+        working-directory: infrastructure
+        run: |
+          infracost breakdown --path=. \
+            --format=json \
+            --out-file=/tmp/infracost-new.json
+
+          infracost breakdown --path=../base/infrastructure \
+            --format=json \
+            --out-file=/tmp/infracost-base.json || true
+
+          infracost diff --path=. \
+            --compare-to=/tmp/infracost-base.json \
+            --format=json \
+            --out-file=/tmp/infracost-diff.json || true
+
+      - name: Post Infracost comment
+        if: steps.check-key.outputs.skip != 'true'
+        working-directory: infrastructure
+        run: |
+          infracost comment github \
+            --path=/tmp/infracost-diff.json \
+            --repo=${{ github.repository }} \
+            --github-token=${{ secrets.GITHUB_TOKEN }} \
+            --pull-request=${{ github.event.pull_request.number }} \
+            --behavior=update
+      
+      - name: Skip notice
+        if: steps.check-key.outputs.skip == 'true'
+        run: |
+          echo "## Cost Estimation Skipped" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "INFRACOST_API_KEY secret is not configured." >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "To enable cost estimation:" >> $GITHUB_STEP_SUMMARY
+          echo "1. Get a free API key at https://www.infracost.io/" >> $GITHUB_STEP_SUMMARY
+          echo "2. Add it as a repository secret named \`INFRACOST_API_KEY\`" >> $GITHUB_STEP_SUMMARY
+
+  # -----------------------------------------------------------------------------
+  # Terraform Apply (manual approval required for prod)
+  # -----------------------------------------------------------------------------
+  apply:
+    name: Apply (${{ matrix.environment }})
+    runs-on: ubuntu-latest
+    needs: plan
+    if: |
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'apply')
+    
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', github.event.inputs.environment)) || fromJSON('["staging"]') }}
+
+    environment:
+      name: ${{ matrix.environment }}
+      url: ${{ steps.apply.outputs.alb_dns }}
+
+    defaults:
+      run:
+        working-directory: infrastructure
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Download Plan Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: tfplan-${{ matrix.environment }}
+          path: infrastructure
+
+      - name: Terraform Init
+        run: |
+          terraform init \
+            -backend-config="key=${{ matrix.environment }}/terraform.tfstate"
+
+      - name: Terraform Apply
+        id: apply
+        run: |
+          terraform apply -auto-approve tfplan
+
+          echo "alb_dns=$(terraform output -raw alb_dns_name)" >> $GITHUB_OUTPUT
+
+      - name: Apply Summary
+        if: always()
+        run: |
+          echo "## Terraform Apply - ${{ matrix.environment }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Output | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|--------|-------|" >> $GITHUB_STEP_SUMMARY
+          terraform output -json | jq -r 'to_entries | .[] | "| \(.key) | \(.value.value // "sensitive") |"' >> $GITHUB_STEP_SUMMARY
+
+  # -----------------------------------------------------------------------------
+  # Drift Detection (scheduled)
+  # -----------------------------------------------------------------------------
+  drift:
+    name: Drift Detection
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule'
+
+    defaults:
+      run:
+        working-directory: infrastructure
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Check for Drift
+        id: drift
+        run: |
+          for env in staging prod; do
+            echo "Checking drift for $env..."
+            terraform init -backend-config="key=$env/terraform.tfstate" -reconfigure
+            terraform plan -var="environment=$env" -detailed-exitcode -no-color > drift-$env.txt 2>&1 || true
+            
+            if grep -q "Plan: [1-9]" drift-$env.txt || grep -q "changed" drift-$env.txt; then
+              echo "::warning::Drift detected in $env environment"
+              echo "drift_detected=true" >> $GITHUB_OUTPUT
+            fi
+          done
+
+      - name: Create Issue for Drift
+        if: steps.drift.outputs.drift_detected == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = `Infrastructure Drift Detected - ${new Date().toISOString().split('T')[0]}`;
+            
+            github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: title,
+              body: `## Infrastructure Drift Detected\n\nDrift was detected during the scheduled check.\n\n**Action Required:** Review the changes and either update the Terraform code or run \`terraform apply\` to reconcile.\n\n---\n*This issue was automatically created by the drift detection workflow.*`,
+              labels: ['infrastructure', 'drift', 'automated']
+            });
+
+  # -----------------------------------------------------------------------------
+  # Destroy (manual workflow only, requires confirmation)
+  # -----------------------------------------------------------------------------
+  destroy:
+    name: Destroy (${{ github.event.inputs.environment }})
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'destroy'
+    
+    environment:
+      name: ${{ github.event.inputs.environment }}-destroy
+
+    defaults:
+      run:
+        working-directory: infrastructure
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Init
+        run: |
+          terraform init \
+            -backend-config="key=${{ github.event.inputs.environment }}/terraform.tfstate"
+
+      - name: Terraform Destroy
+        run: |
+          terraform destroy \
+            -var="environment=${{ github.event.inputs.environment }}" \
+            -auto-approve
